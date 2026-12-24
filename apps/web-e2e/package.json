@@ -1,0 +1,18 @@
+{
+  "name": "@loginote/web-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Independent browser smoke E2E for the LogiNote Web host (Playwright core + system Chrome).",
+  "scripts": {
+    "test": "node tests/smoke.mjs",
+    "test:with-stack": "bash scripts/run-with-stack.sh",
+    "install-browser": "playwright-core install chromium"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

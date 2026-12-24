@@ -4,6 +4,7 @@ import { buildLearningProjectQueue } from './services/learningProjectQueue';
 import { progressiveReviewCommand } from './services/progressiveLearning/reviewClient';
 import { loadProgressiveCourse } from './services/progressiveLearning/client';
 import type { ProgressiveReviewDialogTarget } from './components/progressive/ProgressiveReviewDialog';
+import { isCapabilityEnabled } from './host/capabilities';
 import {registerCommunitySourceFlush} from './services/community/sourceFlush';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { resolveEditorNote, shouldPublishNoteSnapshot } from './services/ui/noteSnapshotPublication';
@@ -3951,7 +3952,8 @@ export default function App() {
             setCurrentView('timeline');
           },
         }),
-        currentView === "settings" && React.createElement(SettingsModal, {
+        // 宿主能力门禁（Phase 1 仅预留）：Web 宿主后续只渲染已迁移的设置项；桌面端能力白名单不变。
+        currentView === "settings" && isCapabilityEnabled('settings') && React.createElement(SettingsModal, {
           initialSection: learningSettingsOrigin ? 'learning' : undefined,
           onBack: learningSettingsOrigin ? () => setCurrentView(learningSettingsOrigin) : undefined,
           backLabel: learningSettingsOrigin === 'plan' ? '返回计划草稿' : '返回学习计划',

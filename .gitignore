@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-web/
 dist-release/
 .ui-preview/
 coverage/
@@ -34,6 +35,7 @@ textbook-reference-embeddings.json
 .tmp-textbook-check/
 tmp/
 output/
+backups/
 tsx-*/
 **/__pycache__/
 **/.vite/

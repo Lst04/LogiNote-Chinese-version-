@@ -234,8 +234,21 @@ export const FlowAnalysisPanel: React.FC<FlowAnalysisPanelProps> = ({
     if (!report) return;
     const api = (window as any).electronAPI?.analysis;
     if (!api) {
-      setExportState('error');
-      setExportMsg('当前环境不支持导出（仅桌面版可用）');
+      // Web host: no system save dialog — generate the report as a Blob download (Phase 8 analysis:export move).
+      try {
+        const md = buildMarkdown(report, noteTitle, speakingContent);
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url; anchor.download = `${noteTitle || '分析报告'}_${timestamp()}.md`;
+        anchor.click(); anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        setExportState('done');
+        setExportMsg('已通过浏览器下载导出报告。');
+      } catch (error) {
+        setExportState('error');
+        setExportMsg(error instanceof Error ? error.message : '导出失败');
+      }
       return;
     }
     setExportState('exporting');

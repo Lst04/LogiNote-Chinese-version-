@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+# LogiNote worker image: Node 22 + Python 3 with python/requirements.txt
+# (PyMuPDF, pdfplumber, sympy). No API source, no secrets; models are mounted
+# from the `models` volume (populated by operators from Phase 6).
+# Build context is the repository root (see deploy/compose.yaml).
+
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY apps/web-api/package.json apps/web-api/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY apps/web-api/tsconfig.json apps/web-api/tsconfig.build.json ./
+COPY apps/web-api/src ./src
+COPY apps/web-api/migrations ./migrations
+COPY apps/web-api/scripts/copy-migrations.mjs ./scripts/copy-migrations.mjs
+RUN npm run build
+
+FROM node:22-bookworm-slim AS prod-deps
+WORKDIR /app
+COPY apps/web-api/package.json apps/web-api/package-lock.json ./
+# Worker includes optional ONNX deps (@xenova/transformers + onnxruntime-node) for embeddings;
+# the API image omits them (lean, no native inference). Models are mounted, never downloaded.
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --include=optional
+RUN node -e "require('onnxruntime-node'); require('@xenova/transformers'); console.log('onnx-deps-ok')"
+
+FROM node:22-bookworm-slim AS runtime
+ENV NODE_ENV=production \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates python3 python3-pip python3-venv tini \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
+  && python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
+COPY python/requirements.txt ./python/requirements.txt
+RUN pip install --no-cache-dir -r python/requirements.txt \
+  && python3 -c "import fitz, pdfplumber, sympy; print('python-deps-ok', pdfplumber.__version__, sympy.__version__)"
+COPY python ./python
+COPY --from=build /app/package.json ./package.json
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+RUN mkdir -p /data/files /data/models /backups && chown -R node:node /data /backups /app
+USER node
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "dist/src/worker.js"]

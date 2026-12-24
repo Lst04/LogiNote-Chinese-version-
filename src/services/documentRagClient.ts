@@ -1,4 +1,5 @@
 import type { UploadedDocument, DocumentPreview, DocumentSearchOptions, DocumentSearchResult } from '../types';
+import type { DocumentsAdapter, HostDocumentDto } from '../host/types';
 import type { DocumentMaintenanceCommand } from './documentMaintenance';
 import type { MaterialScope, MaterialCatalogRequest, MaterialReadRequest, MaterialCatalog,
   MaterialDocumentSummary, MaterialPage, MaterialResult, MaterialImageRequest, MaterialImage, DocumentReadingSource } from './textbook/materialTypes';
@@ -48,28 +49,67 @@ function getApi(): RagDocsApi | null {
   return api || null;
 }
 
+/** Web host documents adapter (present only in the Web shell build; desktop keeps IPC). */
+function getWebDocuments(): DocumentsAdapter | undefined {
+  return (globalThis as unknown as { __loginoteHostAdapter?: { documents?: DocumentsAdapter } }).__loginoteHostAdapter?.documents;
+}
+
+function extensionOf(filename: string): string {
+  const index = filename.lastIndexOf('.');
+  return index >= 0 ? filename.slice(index).toLocaleLowerCase() : '';
+}
+
+function dtoToUploadedDocument(dto: HostDocumentDto): UploadedDocument {
+  const parseStatus: UploadedDocument['parseStatus'] = dto.status === 'parsed' ? 'ready'
+    : dto.status === 'parsing' ? 'processing'
+      : dto.status === 'failed' || dto.status === 'cancelled' ? 'failed'
+        : 'pending';
+  const status: UploadedDocument['status'] = dto.status === 'parsed' ? 'stored'
+    : dto.status === 'parsing' ? 'processing'
+      : dto.status === 'failed' ? 'failed'
+        : 'pending';
+  return {
+    id: dto.id,
+    fileName: dto.originalFilename,
+    ...(dto.category ? { category: dto.category } : {}),
+    fileType: dto.fileType as UploadedDocument['fileType'],
+    extension: extensionOf(dto.originalFilename),
+    indexable: true,
+    size: dto.size,
+    status,
+    chunkCount: 0,
+    totalChars: 0,
+    ...(dto.error ? { error: dto.error, parseError: dto.error } : {}),
+    parseStatus,
+    uploadAt: dto.createdAt,
+  };
+}
+
 export async function maintainDocument(input: DocumentMaintenanceCommand): Promise<void> {
   const api = getApi();
   if (!api?.maintain) throw new Error('资料维护需要重启更新后的桌面版；未降级为无版本校验的写入');
   await api.maintain(input);
 }
 
-/** 判断当前是否运行在支持资料文档 RAG 的 Electron 环境 */
+/** 判断当前是否运行在支持资料文档库的宿主（桌面 Electron 或 Web 宿主适配器） */
 export function isDocumentRagAvailable(): boolean {
-  return !!getApi();
+  return !!getApi() || !!getWebDocuments();
 }
 
-/** 弹出文件选择框（多选 txt/md/pdf），返回绝对路径数组 */
+/** 弹出文件选择框（多选 txt/md/pdf），返回绝对路径数组；Web 由页面文件输入框选择 File */
 export async function chooseDocumentFiles(): Promise<string[]> {
   const api = getApi();
   if (!api) return [];
   return api.chooseFiles();
 }
 
-/** 上传文档，返回成功后的文档列表 */
+/** 上传文档，返回成功后的文档列表（Web 端通过 DocumentsAdapter.upload(File) 上传） */
 export async function uploadDocuments(filePaths: string[]): Promise<UploadedDocument[]> {
   const api = getApi();
-  if (!api) throw new Error('资料文档功能仅在桌面版可用');
+  if (!api) {
+    if (getWebDocuments()) throw new Error('Web 端请在资料页面选择文件上传。');
+    throw new Error('资料文档功能仅在桌面版可用');
+  }
   const res = await api.upload(filePaths);
   if (!res.ok) throw new Error(res.error || '上传失败');
   return (res.documents || []) as UploadedDocument[];
@@ -78,29 +118,50 @@ export async function uploadDocuments(filePaths: string[]): Promise<UploadedDocu
 /** 列出全部文档 */
 export async function listDocuments(): Promise<UploadedDocument[]> {
   const api = getApi();
-  if (!api) return [];
-  return (await api.list()) as UploadedDocument[];
+  if (api) return (await api.list()) as UploadedDocument[];
+  const web = getWebDocuments();
+  if (!web) return [];
+  return (await web.list()).map(dtoToUploadedDocument);
 }
 
 /** Body-only local reparse/chunk/embed. Never calls or resets argument extraction. */
 export async function retryDocument(docId: string): Promise<void> {
   const api = getApi();
-  if (!api) return;
-  await api.retry(docId);
+  if (api) { await api.retry(docId); return; }
+  const web = getWebDocuments();
+  if (web) { await web.parse(docId); return; }
 }
 
 /** 删除文档及其向量分块 */
 export async function deleteDocument(docId: string): Promise<void> {
   const api = getApi();
-  if (!api) return;
-  await api.delete(docId);
+  if (api) { await api.delete(docId); return; }
+  const web = getWebDocuments();
+  if (web) { await web.remove(docId); return; }
 }
 
-/** 检索资料文档（仅已向量化完成的文档） */
+/** 检索资料文档（Web 宿主走 /api/v1/rag/search，桌面走本机索引） */
 export async function searchDocuments(query: string, k = 5, options?: DocumentSearchOptions): Promise<DocumentSearchResult[]> {
   const api = getApi();
-  if (!api) return [];
-  return (await api.search(query, k, options)) as DocumentSearchResult[];
+  if (api) return (await api.search(query, k, options)) as DocumentSearchResult[];
+  const web = getWebDocuments();
+  if (!web) return [];
+  const scopeIds = (options as { allowedDocumentIds?: string[] } | undefined)?.allowedDocumentIds;
+  const result = await web.search({ query, scope: 'documents', limit: Math.min(20, Math.max(1, k)), ...(scopeIds ? { documentIds: scopeIds } : {}) });
+  return result.results.flatMap((item): DocumentSearchResult[] => {
+    if (item.kind !== 'document' || !item.documentId) return [];
+    const sourceLocator = (item.locator as { sourceLocator?: unknown }).sourceLocator;
+    return [{
+      docId: item.documentId,
+      fileName: item.title ?? item.documentId,
+      chunkId: item.chunkId,
+      sectionPath: item.sectionPath,
+      score: item.score,
+      snippet: item.snippet,
+      ...(item.snippetHitStart !== undefined ? { hitStart: item.snippetHitStart } : {}),
+      ...(sourceLocator ? { sourceLocators: [sourceLocator as never] } : {}),
+    }];
+  });
 }
 
 /** 订阅资料变化（状态流转/增删），返回取消订阅函数 */
@@ -113,8 +174,10 @@ export function subscribeDocumentChanges(callback: () => void): () => void {
 /** 只修改资料库展示分类，不重建正文索引或论证图。 */
 export async function setDocumentCategory(docId: string, category?: string): Promise<void> {
   const api = getApi();
-  if (!api?.setCategory) throw new Error('请重启更新后的桌面版后再整理资料分类');
-  await api.setCategory(docId, category?.trim() || undefined);
+  if (api?.setCategory) { await api.setCategory(docId, category?.trim() || undefined); return; }
+  const web = getWebDocuments();
+  if (web) { await web.update(docId, { category: category?.trim() ?? '' }); return; }
+  throw new Error('请重启更新后的桌面版后再整理资料分类');
 }
 export async function documentProcessingContext():Promise<string>{
   const api=getApi();if(!api?.processingContext)throw new Error('后台资料处理需要重启更新后的桌面版');
@@ -182,9 +245,20 @@ export async function previewDocument(docId: string, chunkId?: string): Promise<
 
 export async function openDocument(docId: string): Promise<void> {
   const api = getApi();
-  if (!api) throw new Error('资料文档功能仅在桌面版可用');
-  const result = await api.open(docId);
-  if (!result.ok) throw new Error(result.error || '无法打开资料');
+  if (api) {
+    const result = await api.open(docId);
+    if (!result.ok) throw new Error(result.error || '无法打开资料');
+    return;
+  }
+  const web = getWebDocuments();
+  if (web) {
+    const blob = await web.content(docId);
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+  throw new Error('资料文档功能仅在桌面版可用');
 }
 
 export async function readDocumentSource(docId: string): Promise<DocumentReadingSource> {

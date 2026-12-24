@@ -17,90 +17,30 @@ import type { MasteryTimelineFile } from './learningAbility/types';
 import type { LearningEpisodeFile } from './memory/types';
 import { normalizeLearningEpisodeFile } from './memory/types';
 import { normalizeMasteryTimeline } from './learningAbility/timelineCompatibility.ts';
-import { readFlowStructure } from './argumentDoc/flowStructure';
+import {
+  SHARABLE_NOTE_FIELDS as CORE_SHARABLE_NOTE_FIELDS,
+  USER_STATE_FIELDS as CORE_USER_STATE_FIELDS,
+  splitSharableFields as splitCoreSharableFields,
+  splitUserStateFields as splitCoreUserStateFields,
+  hasAnyUserState as hasCoreAnyUserState,
+  mergeNote as mergeCoreNote,
+  mergeLegacyNoteState as mergeCoreLegacyNoteState,
+} from '../../packages/core/src/noteFields';
 
 /**
  * 存储重构核心：把 NoteItem 在磁盘层拆分为「可分享内容」与「个人状态」。
- * 本文件为纯函数层（无 DOM / localStorage 依赖），可供 Electron 主进程与前端共用。
+ * 纯领域字段/拆分/合并实现位于 packages/core（无 DOM / Electron 依赖）；
+ * 本文件保留桌面端既有导出名称与 user-state 文件序列化辅助，供主进程与前端共用。
  */
 
-/** 可分享内容白名单（唯一来源，写进 vault/ metadata.json 的字段） */
-export const SHARABLE_NOTE_FIELDS = [
-  'id',
-  'title',
-  'content',
-  'generatedContentBlocks',
-  'textbook',
-  'noteType',
-  'projectRole',
-  'parentId',
-  'tags',
-  'aliases',
-  'links',
-  'backlinks',
-  'dueDates',
-  'planMeta',
-  'planOutcome',
-  'resources',
-  'referenceSources',
-  'createdAt',
-  'updatedAt',
-  'argumentDocs',
-] as const;
-
-/** Direct NoteItem personal fields. Derived argumentFlowStructures is handled by
- * split/merge below, not writable through the generic personal-field patch API. */
-export const USER_STATE_FIELDS = [
-  'communityImport',
-  'dsrState',
-  'flowSummary',
-  'learningReviewRecords',
-  'learningContentMigration',
-  'textbookReadingState',
-  'questions',
-  'lastReferencedAt',
-  'aiAnalyzedAt',
-  'pinned',
-  'isFavorite',
-  'color',
-] as const;
-
-type SharableField = (typeof SHARABLE_NOTE_FIELDS)[number];
-type UserStateField = (typeof USER_STATE_FIELDS)[number];
-
-/** 从 NoteItem 提取「可分享内容」字段（白名单） */
-export function splitSharableFields(note: NoteItem): NoteItem {
-  const result: Record<string, unknown> = {};
-  for (const key of SHARABLE_NOTE_FIELDS) {
-    if (key in note) result[key] = note[key as SharableField];
-  }
-  // Never export historical words hidden behind an edited/deleted canvas node.
-  // Keep the live doc intact; the lossless snapshot belongs to private state.
-  if (note.argumentDocs) result.argumentDocs = note.argumentDocs.map(({ flowStructure: _private, ...doc }) => doc);
-  return result as unknown as NoteItem;
-}
-
-/** 从 NoteItem 提取「个人状态」字段 */
-export function splitUserStateFields(note: NoteItem): UserNoteState {
-  const state: Record<string, unknown> = {};
-  for (const key of USER_STATE_FIELDS) {
-    if (key in note) state[key] = note[key as UserStateField];
-  }
-  const structures = (note.argumentDocs || []).flatMap(doc => doc.flowStructure === undefined ? []
-    : [[doc.doc_id, readFlowStructure(doc.flowStructure)!] as const]);
-  if (structures.length) state.argumentFlowStructures = Object.fromEntries(structures);
-  return state as UserNoteState;
-}
-
-/** 判断单篇个人状态是否含有任何有效字段（用于迁移检测与过滤） */
-export function hasAnyUserState(state?: UserNoteState): boolean {
-  if (!state) return false;
-  if (state.argumentFlowStructures !== undefined) return true;
-  return USER_STATE_FIELDS.some((key) => {
-    const v = (state as Record<string, unknown>)[key as string];
-    return v !== undefined && v !== null;
-  });
-}
+// Re-exported for compatibility with existing desktop imports (values live in packages/core).
+export const SHARABLE_NOTE_FIELDS = CORE_SHARABLE_NOTE_FIELDS;
+export const USER_STATE_FIELDS = CORE_USER_STATE_FIELDS;
+export const splitSharableFields = (note: NoteItem): NoteItem => splitCoreSharableFields(note);
+export const splitUserStateFields = (note: NoteItem): UserNoteState => splitCoreUserStateFields(note) as UserNoteState;
+export const hasAnyUserState = (state?: UserNoteState): boolean => hasCoreAnyUserState(state as unknown as Record<string, unknown> | undefined);
+export const mergeNote = (contentNote: NoteItem, state?: UserNoteState): NoteItem => mergeCoreNote<NoteItem, UserNoteState>(contentNote, state);
+export const mergeLegacyNoteState = (legacy: UserNoteState, current?: UserNoteState): UserNoteState => mergeCoreLegacyNoteState(legacy, current) as UserNoteState;
 
 /** user-state 目录下的子文件名（主进程与前端约定一致） */
 export const USER_STATE_FILES = {
@@ -127,33 +67,6 @@ export const USER_STATE_FILES = {
   sceneInteractionAudit: 'scene-interaction-audit.json',
   sceneAssemblyAudit: 'scene-assembly-audit.json',
 } as const;
-
-/** 把「可分享内容」与「个人状态」合并回完整 NoteItem */
-export function mergeNote(contentNote: NoteItem, state?: UserNoteState): NoteItem {
-  const stateKeys = USER_STATE_FIELDS as readonly string[];
-  const merged: Record<string, unknown> = { ...contentNote };
-  if (state) {
-    for (const key of stateKeys) {
-      if (key in state) merged[key] = (state as Record<string, unknown>)[key];
-    }
-  }
-  if (state?.argumentFlowStructures !== undefined) {
-    const structures = state.argumentFlowStructures;
-    if (!structures || typeof structures !== 'object' || Array.isArray(structures)) throw new Error('私人复盘结构格式错误，未替换原始快照');
-    if (contentNote.argumentDocs) merged.argumentDocs = contentNote.argumentDocs.map(({ flowStructure: _legacy, ...doc }) => {
-      const flowStructure = Object.hasOwn(structures, doc.doc_id) ? readFlowStructure(structures[doc.doc_id]) : undefined;
-      return { ...doc, ...(flowStructure ? { flowStructure } : {}) };
-    });
-  }
-  return merged as unknown as NoteItem;
-}
-
-/** Legacy inline fields never overwrite newer private state during format migration.
- * An existing (including empty) private snapshot map is authoritative.
- */
-export function mergeLegacyNoteState(legacy: UserNoteState, current?: UserNoteState): UserNoteState {
-  return { ...legacy, ...current };
-}
 
 /* ===== user-state 各子文件序列化 ===== */
 

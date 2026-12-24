@@ -1,0 +1,372 @@
+name: web-platform
+
+# Focused Web-platform CI (Phase 1+). Desktop scripts are not run here.
+on:
+  push:
+    branches: [main, 'feat/cyweb', 'feat/web*', 'feat/**']
+    paths:
+      - 'apps/web-api/**'
+      - 'apps/web-e2e/**'
+      - 'packages/core/**'
+      - 'deploy/**'
+      - 'src/host/**'
+      - 'src/components/web/**'
+      - 'src/components/SettingsModal.tsx'
+      - 'src/webMain.tsx'
+      - 'src/App.tsx'
+      - 'src/main.tsx'
+      - 'src/types.ts'
+      - 'src/services/**'
+      - 'src/workflows/**'
+      - 'src/electron/apiHandlers.ts'
+      - 'src/types.ts'
+      - 'index.html'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'python/**'
+      - 'scripts/build-web.mjs'
+      - 'scripts/build-vite.mjs'
+      - 'scripts/check-web-bundle.mjs'
+      - 'scripts/check-secrets.mjs'
+      - 'scripts/check-upgrade-safety.mjs'
+      - 'scripts/check-log-safety.mjs'
+      - 'scripts/check-capabilities.mjs'
+      - 'deploy/migrations-manifest.json'
+      - '.dockerignore'
+      - 'vite.config.ts'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'apps/web-api/**'
+      - 'apps/web-e2e/**'
+      - 'packages/core/**'
+      - 'deploy/**'
+      - 'src/host/**'
+      - 'src/components/web/**'
+      - 'src/components/SettingsModal.tsx'
+      - 'src/webMain.tsx'
+      - 'src/App.tsx'
+      - 'src/main.tsx'
+      - 'src/types.ts'
+      - 'src/services/**'
+      - 'src/workflows/**'
+      - 'src/electron/apiHandlers.ts'
+      - 'src/types.ts'
+      - 'index.html'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'python/**'
+      - 'scripts/build-web.mjs'
+      - 'scripts/build-vite.mjs'
+      - 'scripts/check-web-bundle.mjs'
+      - 'scripts/check-secrets.mjs'
+      - 'scripts/check-upgrade-safety.mjs'
+      - 'scripts/check-log-safety.mjs'
+      - 'scripts/check-capabilities.mjs'
+      - 'deploy/migrations-manifest.json'
+      - '.dockerignore'
+      - 'vite.config.ts'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: web-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: packages/core (typecheck + unit tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: packages/core/package-lock.json
+      - run: npm ci
+        working-directory: packages/core
+      - run: npm run check
+        working-directory: packages/core
+      - run: npm test
+        working-directory: packages/core
+
+  api:
+    name: apps/web-api (typecheck + PG18 integration tests)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: loginote
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: loginote_ci_admin_pw
+          POSTGRES_APP_USER: loginote
+          POSTGRES_APP_PASSWORD: loginote_ci_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d loginote"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: apps/web-api/package-lock.json
+      - run: npm ci
+        working-directory: apps/web-api
+      - run: npm run check
+        working-directory: apps/web-api
+      - name: Install matching PG 18 client tools (psql, pg_dump, pg_restore)
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+      - name: Apply database init scripts (extensions + restricted app role)
+        env:
+          PGPASSWORD: loginote_ci_admin_pw
+        run: |
+          psql -h 127.0.0.1 -p 5432 -U postgres -d loginote -v ON_ERROR_STOP=1 -f deploy/db/init/01-extensions.sql
+          docker run --rm --network host \
+            -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=postgres -e PGPASSWORD=loginote_ci_admin_pw \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=loginote_ci_admin_pw -e POSTGRES_DB=loginote \
+            -e POSTGRES_APP_USER=loginote -e POSTGRES_APP_PASSWORD=loginote_ci_pw \
+            -e POSTGRES_KEEP_ADMIN_PASSWORD=1 \
+            -v "$PWD/deploy/db/init/02-app-role.sh:/02-app-role.sh:ro" \
+            --entrypoint sh pgvector/pgvector:pg18 /02-app-role.sh
+      - name: Run integration tests (serial, real PostgreSQL 18 + pgvector)
+        working-directory: apps/web-api
+        env:
+          TEST_DATABASE_URL: postgres://loginote:loginote_ci_pw@127.0.0.1:5432/loginote
+          TEST_ADMIN_DATABASE_URL: postgres://postgres:loginote_ci_admin_pw@127.0.0.1:5432/loginote
+          LOGINOTE_TEST_REQUIRE_DB: '1'
+        run: npm test
+      - name: Build (compiled dist + migrations)
+        working-directory: apps/web-api
+        run: npm run build
+
+  gateway-limits:
+    name: Gateway upload-limit boundary (optional, manual dispatch)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Build + run disposable compose stack and assert API/Caddy 413 boundaries
+        run: node scripts/check-gateway-limits.mjs
+      - name: Always tear down
+        if: always()
+        run: |
+          docker compose -f deploy/compose.yaml down -v || true
+          rm -f deploy/.env
+
+  web:
+    name: Web host build, key scan, desktop build check, E2E smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install root dependencies (skip desktop native postinstall)
+        run: npm ci --ignore-scripts
+      - name: Build Web host bundle (dist-web)
+        run: node scripts/build-web.mjs
+      - name: Scan Web bundle for forbidden tokens and key patterns
+        run: node scripts/check-web-bundle.mjs
+      - name: Desktop Vite build regression (5 entries)
+        run: node scripts/build-vite.mjs
+      - name: Verify desktop entries unchanged
+        run: |
+          for entry in index.html argument-editor.html resource-workbench.html cognition.html mermaid-renderer.html; do
+            test -f "dist/$entry" || { echo "missing dist/$entry"; exit 1; }
+          done
+      - name: Secret pattern scan (Web bundle + changed lines)
+        run: |
+          node scripts/check-secrets.mjs dist-web
+          if git rev-parse --verify -q "${{ github.event.pull_request.base.sha || 'HEAD~1' }}" >/dev/null; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            if [ -z "$BASE" ]; then BASE="HEAD~1"; fi
+            node scripts/check-secrets.mjs --diff "$BASE...HEAD"
+          fi
+      - name: Validate compose config
+        run: |
+          trap 'rm -f deploy/.env' EXIT
+          cp deploy/.env.example deploy/.env
+          sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=ci_pw|; s|^LOGINOTE_SESSION_SECRET=.*|LOGINOTE_SESSION_SECRET=$(openssl rand -hex 32)|" deploy/.env
+          docker compose -f deploy/compose.yaml config >/dev/null
+      - name: Build production images and scan layers/filesystems for secrets and test files
+        run: |
+          cp deploy/.env.example deploy/.env
+          trap 'rm -f deploy/.env' EXIT
+          sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=ci_pw|; s|^LOGINOTE_SESSION_SECRET=.*|LOGINOTE_SESSION_SECRET=$(openssl rand -hex 32)|" deploy/.env
+          docker compose -f deploy/compose.yaml build api db worker gateway
+          for image in loginote-web-api:p1 loginote-web-worker:p1 loginote-web-gateway:p1; do
+            echo "Scanning $image"
+            if docker history --no-trunc --format '{{.CreatedBy}}' "$image" | grep -E 'sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|PRIVATE KEY-----|CHANGE_ME_'; then
+              echo "secret-like pattern found in image history of $image"; exit 1
+            fi
+            out="$(mktemp -d)"
+            container="scan-$$-$(echo "$image" | tr ':/' '--')"
+            docker create --name "$container" "$image" >/dev/null
+            docker export "$container" | tar -xf - -C "$out"
+            docker rm "$container" >/dev/null
+            if [ "$image" = "loginote-web-api:p1" ] || [ "$image" = "loginote-web-worker:p1" ]; then
+              if [ -d "$out/app/dist/tests" ]; then echo "test files leaked into $image"; exit 1; fi
+              if find "$out/app/dist" -name '*.map' | grep -q .; then echo "source maps leaked into $image"; exit 1; fi
+            fi
+            if [ "$image" = "loginote-web-worker:p1" ]; then
+              # Python cryptography's ssh.py contains "-----BEGIN ... PRIVATE KEY-----" format strings; not a secret.
+              node scripts/check-secrets.mjs --forbid-env-files "$out/app" "$out/usr/local" "$out/etc" "$out/srv" "$out/data" || { rm -rf "$out"; exit 1; }
+            else
+              node scripts/check-secrets.mjs --forbid-env-files "$out"
+            fi
+            rm -rf "$out"
+          done
+      - name: Build API dist for E2E
+        working-directory: apps/web-api
+        run: |
+          npm ci
+          npm run build
+      - name: Install Playwright Chromium for E2E
+        working-directory: apps/web-e2e
+        run: |
+          npm ci
+          npx playwright-core install-deps chromium
+          npx playwright-core install chromium
+      - name: Run Web E2E smoke against disposable PG18 + API + static server (keep logs for the safety scan)
+        run: |
+          # Chromium path installed by playwright-core, passed to smoke.mjs via CHROME_PATH.
+          # LOGINOTE_E2E_KEEP=1 preserves the work dir (api.log/worker.log) for check-log-safety --dir.
+          CHROME_PATH="$(cd apps/web-e2e && node -e "const {chromium}=require('playwright-core'); console.log(chromium.executablePath())")" \
+          LOGINOTE_E2E_KEEP=1 bash apps/web-e2e/scripts/run-with-stack.sh > "$RUNNER_TEMP/e2e.log" 2>&1
+          cat "$RUNNER_TEMP/e2e.log"
+          WORK_DIR="$(sed -n 's/^kept work dir: /\1/p' "$RUNNER_TEMP/e2e.log" | tail -1)"
+          test -n "$WORK_DIR" || { echo "E2E work dir not reported"; exit 1; }
+          node scripts/check-log-safety.mjs --dir "$WORK_DIR"
+          echo "LOGINOTE_E2E_WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+      - name: Upload E2E logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            ${{ runner.temp }}/e2e.log
+            ${{ env.LOGINOTE_E2E_WORK_DIR }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  ops-checks:
+    name: Phase 10 ops checks (upgrade safety, log safety, capabilities)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Upgrade safety (expansion-only migrations vs deploy/migrations-manifest.json)
+        run: node scripts/check-upgrade-safety.mjs
+      - name: Log safety scanner self-test
+        run: node scripts/check-log-safety.mjs --generate
+      - name: Install root dependencies (skip desktop native postinstall)
+        run: npm ci --ignore-scripts
+      - name: Build Web host bundle (dist-web)
+        run: node scripts/build-web.mjs
+      - name: Capability whitelist audit (source + dist-web)
+        run: node scripts/check-capabilities.mjs
+
+  drill:
+    name: Phase 10 doctor + drill (isolated synthetic migration rehearsal)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: loginote
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: loginote_ci_admin_pw
+          POSTGRES_APP_USER: loginote
+          POSTGRES_APP_PASSWORD: loginote_ci_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d loginote"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: apps/web-api/package-lock.json
+      - name: Install matching PG 18 client tools (psql, pg_dump, pg_restore)
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+      - name: Apply database init scripts (extensions + restricted app role)
+        env:
+          PGPASSWORD: loginote_ci_admin_pw
+        run: |
+          psql -h 127.0.0.1 -p 5432 -U postgres -d loginote -v ON_ERROR_STOP=1 -f deploy/db/init/01-extensions.sql
+          docker run --rm --network host \
+            -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=postgres -e PGPASSWORD=loginote_ci_admin_pw \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=loginote_ci_admin_pw -e POSTGRES_DB=loginote \
+            -e POSTGRES_APP_USER=loginote -e POSTGRES_APP_PASSWORD=loginote_ci_pw \
+            -e POSTGRES_KEEP_ADMIN_PASSWORD=1 \
+            -v "$PWD/deploy/db/init/02-app-role.sh:/02-app-role.sh:ro" \
+            --entrypoint sh pgvector/pgvector:pg18 /02-app-role.sh
+      - name: Build web-api (dist + migrations)
+        working-directory: apps/web-api
+        run: |
+          npm ci
+          npm run build
+      - name: doctor on an unmigrated stack exits non-zero (fail-fast gate)
+        working-directory: apps/web-api
+        env:
+          DATABASE_URL: postgres://loginote:loginote_ci_pw@127.0.0.1:5432/loginote
+          LOGINOTE_PUBLIC_URL: http://localhost:8080
+          LOGINOTE_FILES_DIR: ${{ runner.temp }}/doctor-files
+          LOGINOTE_BACKUP_DIR: ${{ runner.temp }}/doctor-backups
+          LOGINOTE_EMBEDDER: fake
+        run: |
+          export LOGINOTE_SESSION_SECRET="$(openssl rand -hex 32)"
+          mkdir -p "$LOGINOTE_FILES_DIR" "$LOGINOTE_BACKUP_DIR"
+          set +e
+          node dist/src/cli/doctor.js --report "$LOGINOTE_BACKUP_DIR/doctor.json"
+          status=$?
+          set -e
+          echo "doctor exit=$status (expected 1: no schema_migrations yet)"
+          test "$status" -eq 1
+          test "$(stat -c '%a' "$LOGINOTE_BACKUP_DIR/doctor.json")" = "600"
+      - name: Drill synthetic fixture (dry-run, import, verify, backup/restore, archive, retrieval)
+        working-directory: apps/web-api
+        env:
+          LOGINOTE_DRILL_APP_DATABASE_URL: postgres://loginote:loginote_ci_pw@127.0.0.1:5432/loginote
+          LOGINOTE_SESSION_SECRET: ${{ github.run_id }}-drill-placeholder-session-secret
+          LOGINOTE_PUBLIC_URL: http://localhost:8080
+        run: |
+          node dist/src/cli/drill.js \
+            --admin-database-url postgres://postgres:loginote_ci_admin_pw@127.0.0.1:5432/loginote \
+            --report "$RUNNER_TEMP/drill-report.json"
+          test "$(stat -c '%a' "$RUNNER_TEMP/drill-report.json")" = "600"
+          node ../../scripts/check-log-safety.mjs --drill-report "$RUNNER_TEMP/drill-report.json"

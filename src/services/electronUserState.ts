@@ -28,6 +28,14 @@ function isElectron(): boolean {
 }
 
 let profileWriteQueue: Promise<void> = Promise.resolve();
+interface WebHostUserStateBridge {
+  load(kind: string): Promise<{ value: Record<string, unknown>; version: number }>;
+  save(kind: string, value: Record<string, unknown>, expectedVersion: number | null): Promise<{ version: number }>;
+}
+type WebHostAdapterGlobal = { __loginoteHostAdapter?: { userState?: WebHostUserStateBridge } };
+const webHostAdapter = (): { userState?: WebHostUserStateBridge } | undefined => (globalThis as WebHostAdapterGlobal).__loginoteHostAdapter;
+/** Last server version of the Web host `profile` aggregate (null → create on first save). */
+let hostProfileVersion: number | null = null;
 
 /** 仅 Electron 环境才落盘；web 版跳过（维持 localStorage 行为） */
 export function userStateAvailable(): boolean {
@@ -35,6 +43,16 @@ export function userStateAvailable(): boolean {
 }
 
 export async function saveProfileState(profile: UserProfile, conceptAliasMap: Record<string, string>): Promise<void> {
+  const host = webHostAdapter();
+  if (host?.userState) {
+    const write = profileWriteQueue.then(async () => {
+      const result = await host.userState!.save('profile', { profile, conceptAliasMap }, hostProfileVersion);
+      hostProfileVersion = result.version;
+    });
+    profileWriteQueue = write.catch((e) => { console.warn('[user-state] save profile failed:', e); });
+    await write;
+    return;
+  }
   const api = getApi();
   if (!api) return;
   const write = profileWriteQueue.then(() => api.saveProfile(profile, conceptAliasMap) as Promise<void>);
@@ -48,6 +66,21 @@ export function flushProfileStateWrites(): Promise<void> {
 
 /** 单独装载 profile.json（返回 { profile, conceptAliasMap }，供 profileStore 内存缓存 hydrate） */
 export async function loadProfileState(strict = false): Promise<ProfileStateFile | null> {
+  const host = webHostAdapter();
+  if (host?.userState) {
+    try {
+      const record = await host.userState.load('profile');
+      hostProfileVersion = record.version === 0 ? null : record.version;
+      const raw = record.value ?? {};
+      const p = raw as { profile?: UserProfile; conceptAliasMap?: Record<string, string> };
+      if (p.profile === null || p.profile === undefined) return null;
+      if (strict && (!p.profile.ability || !p.profile.cognitiveStyle)) throw new Error('画像文件无效，未载入空画像');
+      return { version: 1, profile: p.profile as UserProfile, conceptAliasMap: p.conceptAliasMap || {} };
+    } catch (e) {
+      if (strict) throw e;
+      return null;
+    }
+  }
   const api = getApi();
   if (!api) return null;
   try {

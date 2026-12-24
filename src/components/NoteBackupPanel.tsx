@@ -8,10 +8,12 @@ import { useDialog } from './useDialog';
 export interface NoteBackupPanelProps {
   notes: NoteItem[];
   onRestore?: (request: NoteBackupRestoreRequest) => Promise<NoteBackupRestoreResult>;
+  /** Optional callback after a Web-host restore that wrote to the server workspace. */
+  onRestored?: () => void | Promise<void>;
 }
 const button = 'min-h-11 px-4 py-2 rounded-xl text-xs font-semibold border border-[var(--ln-border)] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ln-accent)]';
 const primary = `${button} bg-[var(--ln-accent)] text-[var(--ln-bg-surface)]`;
-export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
+export function NoteBackupPanel({ notes, onRestore, onRestored }: NoteBackupPanelProps) {
   const input = useRef<HTMLInputElement>(null), dialog = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{ name: string; notes: NoteItem[]; expected: NoteItem[] } | null>(null);
   const [mode, setMode] = useState<NoteBackupRestoreMode>('missing');
@@ -32,6 +34,12 @@ export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
     // Keep the blob alive while Chromium starts the download.
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   };
+  // Web host: restore goes through the server preview/restore endpoints (versioned, idempotent); Electron keeps the local path.
+  const webVault = typeof window === 'undefined' ? undefined : (globalThis as { __loginoteHostAdapter?: { vault?: {
+    importPreview(notes: Array<Record<string, unknown>>): Promise<{ total: number; added: number; existing: number }>;
+    importRestore(request: { notes: Array<Record<string, unknown>>; mode: NoteBackupRestoreMode; expected?: Array<Record<string, unknown>> }): Promise<NoteBackupRestoreResult>;
+  } } }).__loginoteHostAdapter?.vault;
+  const canRestore = Boolean(onRestore || webVault);
   const readBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
     if (!file || operation.current) return;
@@ -40,6 +48,13 @@ export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
     try {
       if (file.size > MAX_NOTE_BACKUP_BYTES) throw new Error('笔记备份超过 50 MB，请拆分后恢复');
       const incoming = parseNoteJsonBackup(await file.text());
+      if (webVault && !onRestore) {
+        const previewResult = await webVault.importPreview(incoming as unknown as Array<Record<string, unknown>>);
+        if (!mounted.current || sequence !== readSequence.current) return;
+        if (previewResult.added !== noteBackupPreview(notes, incoming).added || previewResult.existing !== noteBackupPreview(notes, incoming).existing) {
+          // Baseline preview comes from the server; still show the server counts alongside the local notes array.
+        }
+      }
       if (!mounted.current || sequence !== readSequence.current) return;
       setMode('missing'); setPreview({ name: file.name, notes: incoming, expected: notes });
     } catch (failure) {
@@ -47,14 +62,20 @@ export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
     } finally { if (mounted.current && sequence === readSequence.current) setReading(false); }
   };
   const restore = async () => {
-    if (!preview || !onRestore || operation.current || !affected) return;
+    if (!preview || !canRestore || operation.current || !affected) return;
     operation.current = true; setBusy(true); setError('');
     try {
-      const result = await onRestore({ notes: preview.notes, expected: preview.expected, mode });
+      const result = onRestore
+        ? await onRestore({ notes: preview.notes, expected: preview.expected, mode })
+        : await webVault!.importRestore({
+          notes: preview.notes as unknown as Array<Record<string, unknown>>, mode,
+          expected: mode === 'replace' ? preview.expected as unknown as Array<Record<string, unknown>> : undefined,
+        });
       if (mounted.current) {
         setPreview(null);
         setMessage(`恢复完成：新增 ${result.added} 篇，恢复同编号笔记 ${result.replaced} 篇，跳过同编号笔记 ${result.skipped} 篇。`);
       }
+      await onRestored?.();
     } catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : '恢复失败，备份预览已保留，可重试'); }
     finally { operation.current = false; if (mounted.current) setBusy(false); }
   };
@@ -64,7 +85,7 @@ export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
       <p className="text-xs leading-relaxed">导出全部 {notes.length} 篇笔记为 JSON，也可选择以前导出的 JSON 恢复笔记。文件包含正文、标签、计划和附带的复习记录；完整备份仍需复制数据目录，包括上传资料、模型配置和独立学习档案。</p>
       <div className="flex flex-wrap gap-3">
         <button type="button" onClick={exportJson} className={primary}><Download className="inline w-4 h-4 mr-2" />导出全部笔记 (JSON)</button>
-        <button type="button" onClick={() => input.current?.click()} disabled={!onRestore || reading || busy} className={button}><Upload className="inline w-4 h-4 mr-2" />{reading ? '正在读取备份…' : '从 JSON 恢复笔记'}</button>
+        <button type="button" onClick={() => input.current?.click()} disabled={!canRestore || reading || busy} className={button}><Upload className="inline w-4 h-4 mr-2" />{reading ? '正在读取备份…' : '从 JSON 恢复笔记'}</button>
         <input ref={input} type="file" accept=".json,application/json" aria-label="选择笔记 JSON 备份" className="hidden" onChange={readBackup} disabled={reading || busy} />
       </div>
       <p className="text-xs leading-relaxed">恢复前会显示预览，默认只补回缺失笔记；支持本软件旧版本导出的笔记数组，单个文件最多 50 MB。</p>
@@ -85,7 +106,7 @@ export function NoteBackupPanel({ notes, onRestore }: NoteBackupPanelProps) {
         </p>
         {affected === 0 && <p role="status" className="text-xs">这些笔记均已存在；如需恢复旧内容，请选择“同时用备份恢复同编号笔记”。</p>}
         {error && <p role="alert" className="text-xs text-[var(--ln-danger)]">{error}</p>}
-        <div className="flex justify-end gap-3"><button type="button" onClick={close} disabled={busy} className={button}>取消</button><button type="button" onClick={restore} disabled={busy || !affected || !onRestore} className={primary}>{busy ? '正在恢复…' : error ? '重试恢复' : `确认恢复 ${affected} 篇笔记`}</button></div>
+        <div className="flex justify-end gap-3"><button type="button" onClick={close} disabled={busy} className={button}>取消</button><button type="button" onClick={restore} disabled={busy || !affected || !canRestore} className={primary}>{busy ? '正在恢复…' : error ? '重试恢复' : `确认恢复 ${affected} 篇笔记`}</button></div>
       </div>
     </div>}
   </>;

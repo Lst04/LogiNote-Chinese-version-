@@ -46,6 +46,20 @@
 
 支持 OpenAI 兼容接口（默认配置为 DeepSeek）、Anthropic Claude、Google Gemini 和 Ollama。请使用服务商实际接受的模型标识；配置 DeepSeek 或其他模型，不代表所有工作流都会自动联网搜索。
 
+## Web 自托管部署
+
+除桌面端外，仓库正在增量建设可通过 Docker Compose 自托管部署的 Web 平台。已完成阶段 1–10：`db`（PostgreSQL 18 + pgvector）、`migrate`、`api`、`worker`、`gateway`（Caddy，含静态资源与 SSE 反代）五个服务，以及 `/healthz`、`/readyz`、统一错误响应包、本地 BlobStore、备份/恢复命令、独立的 Web 宿主构建（`dist-web`，仅主入口、无 Electron/IndexedDB/localStorage 数据回退）；本地账号与一次性激活、会话与私有工作区、管理员账号管理、`settings`/`profile`/`knowledge_lifecycle` 服务端聚合、笔记工作台（整库读写、版本冲突 409、个人状态与阅读位置、笔记 JSON 导入导出）、服务端模型治理（4 种 apiType、只读模型配置、计划生成与学习任务生成 SSE 工作流、用量配额与并发/速率限制、默认模型偏好）、资料库（上传/存储/后台解析/项目绑定/下载与软删除、Job 进度 SSE），以及 Web 登录/激活/账号管理/设置/资料界面。阶段 4 交付模型与 AI workflow 网关（服务端供应商配置、SSE 幂等/超时/配额）；阶段 5 交付资料库（浏览器流式上传、内容寻址存储、项目绑定与分类、鉴权下载/预览、后台 Worker 解析 PDF/DOCX/PPTX/TXT/MD 并生成结构化文档、Job 进度 SSE 与重试/取消）；阶段 6 交付检索与向量索引（pgvector 384 维嵌入、文档/笔记索引作业、语义+关键词混合检索、检索结果定位阅读与重建索引，测试用确定性嵌入桩）；阶段 7 交付教材与渐进课程生成（服务端后台 Job 与检查点恢复、月度配额与按工作流路由、桌面兼容的笔记回写与待合并引用显式合并、生成物版本化 artifact、只读预览与 Markdown/JSON 导出、浏览器端 Mermaid 渲染）；阶段 8 交付学习闭环（简测生成/作答/评估、苏格拉底式复习与评分、跟随用户时区的 DSR 排期与追加型复习记录、认知预览→确认写入、画像/掌握度读模型与浏览器报告导出，复习/简测/认知只经服务端类型化 workflow 与确认操作写入）；阶段 9 交付完整桌面目录导入器与运维命令（`import` dry-run 报告/分批事务/`import_runs` 幂等、`verify` 导入后校验、用户级工作区归档 `export`/`restore`、Blob `gc`，均经 `docker compose run --rm` 执行、只读挂载源目录、跳过模型 Key/社区秘密并自动入队索引重建）。阶段 10 交付全量迁移切换、升级回滚与运维验证套件（`doctor` 上线检查、`drill` 合成夹具隔离演练（dry-run→导入→校验→备份恢复→归档恢复→检索抽样）、升级/回滚与只追加迁移检查（`deploy/migrations-manifest.json` + `check-upgrade-safety`）、日志安全抽样（`check-log-safety`）、能力白名单审计（`check-capabilities`）、越权矩阵测试，以及 operations/cutover-runbook/upgrade-rollback/release-checklist/desktop-regression/drill-report-template 文档）。真实生产数据切换与用户/运维签收仍由运维按 runbook 执行；桌面端构建与现有功能保持不变。
+
+```bash
+cd deploy
+cp .env.example .env    # 修改 POSTGRES_PASSWORD、LOGINOTE_SESSION_SECRET（openssl rand -base64 32）；首次部署可设置 LOGINOTE_BOOTSTRAP_ADMIN_EMAIL/PASSWORD 初始化管理员
+chmod 600 .env
+docker compose -f compose.yaml up -d --build
+# 打开 http://<host>:8080/ 查看平台状态；curl http://<host>:8080/readyz 验证就绪
+```
+
+详见 [docs/web-platform/deployment.md](docs/web-platform/deployment.md)（部署、环境变量、Caddy/HTTPS、数据库角色与扩展、持久化卷、备份恢复、Phase 9 目录导入/归档/GC 运维 CLI、Phase 10 doctor/drill、开发测试命令）与 [docs/web-platform/operations.md](docs/web-platform/operations.md)（运维手册、告警建议、`doctor`/`drill`）以及 [docs/web-platform/](docs/web-platform/README.md) 下的契约与阶段文档。Web 构建命令：`node scripts/build-web.mjs`，产物扫描：`node scripts/check-web-bundle.mjs`；桌面构建仍为 `npm run build`（`node scripts/build-vite.mjs`）。
+
 ## 核心能力
 
 ### 学习规划：围绕叶子项目安排学习

@@ -359,6 +359,8 @@ export interface NoteItem {
   learningReviewRecords?: LearningReviewRecord[];
   learningContentMigration?: LearningContentMigration;
   textbookReadingState?: TextbookReadingState;
+  /** Web-only private progressive course progress (not sharable; desktop ignores it). */
+  progressiveProgress?: Record<string, unknown>;
   parentId?: string;
   tags: string[];
   /** 知识点别名（用于「自动关联」时匹配同义/异名概念，如 "LLM"、"Large Language Model"） */

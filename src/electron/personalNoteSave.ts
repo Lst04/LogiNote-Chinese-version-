@@ -6,6 +6,7 @@ import { samePersonalValue, storedPersonalValue, type PersonalNotePatch } from '
 import { atomicWriteTextFile } from './atomicWrite';
 import { withSavedVaultSnapshot } from './vaultSnapshot';
 import { isValidTextbookReadingState } from '../services/textbook/readingState';
+import { isValidProgressiveProgress } from '../../packages/core/src/noteFields';
 
 function closed(value: unknown, keys: string[]): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key)));
@@ -30,7 +31,8 @@ function validate(input: unknown): PersonalNotePatch[] {
       }
       const value = change.after.present ? change.after.value : null;
       if (value !== null && ((['pinned', 'isFavorite'].includes(change.field) && typeof value !== 'boolean')
-        || (['learningReviewRecords', 'questions'].includes(change.field) && !Array.isArray(value)))) throw Error('个人状态字段类型无效');
+        || (['learningReviewRecords', 'questions'].includes(change.field) && !Array.isArray(value))
+        || (change.field === 'progressiveProgress' && !isValidProgressiveProgress(value)))) throw Error('个人状态字段类型无效');
     }
   }
   return normalized;

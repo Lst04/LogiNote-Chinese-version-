@@ -373,8 +373,33 @@ export async function readNotesForCognition(): Promise<NoteItem[]> {
   return browser.notes;
 }
 
+/**
+ * Web-host whole-workspace load (HTTP). Returns null when no Web vault adapter is installed
+ * (desktop/browser fallback). Kept separate so desktop check scripts can execute loadNotesFromStorage in isolation.
+ */
+async function loadNotesFromWebHost(): Promise<NoteItem[] | null> {
+  const web = typeof webVault === 'function' ? webVault() : undefined;
+  if (!web) return null;
+  const read = vaultSaveQueue.catch(() => {}).then(async () => {
+    const loaded = await web.load();
+    if (!Array.isArray(loaded.notes)) throw new Error('笔记库返回格式错误，未初始化或覆盖数据');
+    webNoteVersions = { ...web.versions() };
+    setKnowledgeLifecycle(loaded.knowledgeLifecycle);
+    const arr = loaded.notes as unknown as NoteItem[];
+    noteSaveBaseline.acknowledge(arr); unconfirmedNativeSave = undefined; pendingWebDelta = null;
+    return prepareNotesMetadata(arr.map(migrateNoteData));
+  });
+  vaultSaveQueue = read.then(() => {}, () => {});
+  return await read;
+}
+
 export async function loadNotesFromStorage(): Promise<NoteItem[]> {
-  // 0) Electron 文件系统优先（md + metadata.json）
+  // 0) Web host: whole-workspace HTTP read (online-first, no IndexedDB/localStorage fallback).
+  if (typeof loadNotesFromWebHost === 'function') {
+    const fromWeb = await loadNotesFromWebHost();
+    if (fromWeb) return fromWeb;
+  }
+  // Electron 文件系统优先（md + metadata.json）
   const va = (window as any).electronAPI?.vault;
   if (va?.loadVault) {
     try {
@@ -437,6 +462,13 @@ export async function refreshKnowledgeLifecycle(): Promise<void> {
   const api = typeof window !== 'undefined' ? (window as any).electronAPI?.vault : undefined;
   if (api?.knowledgeLifecycle) { setKnowledgeLifecycle(await api.knowledgeLifecycle()); return; }
   if (api) return;
+  // Web host: hydrate from the server user-state aggregate (no IndexedDB fallback).
+  const host = typeof webHostAdapter === 'function' ? webHostAdapter() : undefined;
+  if (host?.userState) {
+    const record = await host.userState.load('knowledge_lifecycle');
+    setKnowledgeLifecycle(record.value);
+    return;
+  }
   const db = await openDB();
   const value = await new Promise<unknown>((resolve, reject) => { const request = db.transaction(CONTROL_STORE, 'readonly').objectStore(CONTROL_STORE).get(KNOWLEDGE_LIFECYCLE_KEY);
     request.onsuccess = () => resolve(request.result?.value); request.onerror = () => reject(request.error); });
@@ -447,6 +479,26 @@ export async function refreshKnowledgeLifecycle(): Promise<void> {
  * snapshot fallback or all-notes indexing wake-up is permitted on this path. */
 export function saveSelectedKnowledgeDelta(delta: VaultNotesDelta): Promise<void> {
   const work = vaultSaveQueue.catch(() => {}).then(async () => {
+    const web = typeof webVault === 'function' ? webVault() : undefined;
+    if (web) {
+      const involved = new Set<string>();
+      for (const entry of delta.upserts) involved.add(entry.note.id);
+      for (const entry of delta.removed) involved.add(entry.id);
+      for (const row of delta.knowledgeMerges || []) { involved.add(row.sourceId); involved.add(row.targetId); }
+      const baseVersions: Record<string, number | null> = {};
+      for (const id of involved) baseVersions[id] = webNoteVersions[id] ?? null;
+      const result = await web.saveDelta({
+        baseVersions,
+        upserts: delta.upserts.map(entry => ({ note: entry.note, before: entry.before })),
+        removed: delta.removed.map(entry => ({ id: entry.id, before: entry.before })),
+        ...(delta.knowledgeMerges?.length ? { knowledgeMerges: delta.knowledgeMerges } : {}),
+      });
+      webNoteVersions = { ...webNoteVersions, ...web.versions() };
+      for (const entry of [...result.applied.upserts, ...result.applied.removed]) if (entry.version > 0) webNoteVersions[entry.id] = entry.version;
+      noteSaveBaseline.acknowledgeDelta(delta);
+      await refreshKnowledgeLifecycle().catch(() => undefined);
+      return;
+    }
     if ([...delta.upserts.map(entry => entry.note), ...delta.removed.map(entry => entry.before)].some(note => note.noteType !== 'knowledge')) throw Error('此操作只能修改知识点对象');
     const api = (window as any).electronAPI?.vault;
     if (api) {
@@ -472,8 +524,54 @@ export function saveAllNotesToStorage(notes: NoteItem[]): Promise<void> {
   vaultSaveQueue = write;
   return write;
 }
+/** Web-host delta write (baseVersions + Idempotency-Key). Returns false when no Web vault adapter is installed. */
+async function writeNotesToWebHost(updatedNotes: NoteItem[]): Promise<boolean> {
+  const web = typeof webVault === 'function' ? webVault() : undefined;
+  if (!web) return false;
+  {
+    const delta = noteSaveBaseline.delta(updatedNotes);
+    if (!delta) { noteSaveBaseline.acknowledge(updatedNotes); return true; }
+    if (!delta.upserts.length && !delta.removed.length && !delta.derivedLinks?.length) {
+      noteSaveBaseline.acknowledge(updatedNotes); return true;
+    }
+    const involved = new Set<string>();
+    for (const entry of delta.upserts) involved.add(entry.note.id);
+    for (const entry of delta.removed) involved.add(entry.id);
+    for (const entry of delta.derivedLinks || []) involved.add(entry.id);
+    for (const row of delta.knowledgeMerges || []) { involved.add(row.sourceId); involved.add(row.targetId); }
+    const baseVersions: Record<string, number | null> = {};
+    for (const id of involved) {
+      const version = webNoteVersions[id];
+      baseVersions[id] = typeof version === 'number' && version > 0 ? version : null;
+    }
+    const requestBody: Record<string, unknown> = {
+      baseVersions,
+      upserts: delta.upserts.map(entry => ({ note: entry.note, before: entry.before })),
+      removed: delta.removed.map(entry => ({ id: entry.id, before: entry.before })),
+      ...(delta.derivedLinks?.length ? { derivedLinks: delta.derivedLinks } : {}),
+      ...(delta.knowledgeMerges?.length ? { knowledgeMerges: delta.knowledgeMerges } : {}),
+    };
+    const serialized = JSON.stringify(requestBody);
+    // Retries of the identical delta reuse the same Idempotency-Key and body.
+    const key = pendingWebDelta && pendingWebDelta.body === serialized ? pendingWebDelta.key : webIdempotencyKey();
+    pendingWebDelta = { key, body: serialized };
+    const result = await web.saveDelta(requestBody, { idempotencyKey: key });
+    pendingWebDelta = null;
+    webNoteVersions = { ...webNoteVersions, ...web.versions() };
+    for (const entry of [...result.applied.upserts, ...result.applied.removed, ...result.applied.derivedLinks]) {
+      if (entry.version > 0) webNoteVersions[entry.id] = entry.version;
+    }
+    noteSaveBaseline.acknowledgeDelta(delta);
+    noteSaveBaseline.acknowledge(updatedNotes);
+    return true;
+  }
+}
+
 async function writeAllNotesToStorage(notes: NoteItem[]): Promise<void> {
   const updatedNotes = await prepareNotesMetadata(notes);
+
+  // Web host: delta with baseVersions + Idempotency-Key (no local fallback).
+  if (typeof writeNotesToWebHost === 'function' && await writeNotesToWebHost(updatedNotes)) return;
 
   // Electron 文件系统优先
   const va = (window as any).electronAPI?.vault;
@@ -554,6 +652,41 @@ export function normalizeAppSettings(raw: unknown): VaultSettings {
   return merged;
 }
 
+interface WebHostUserStateBridge {
+  load(kind: string): Promise<{ value: Record<string, unknown>; version: number }>;
+  save(kind: string, value: Record<string, unknown>, expectedVersion: number | null): Promise<{ version: number }>;
+}
+type WebHostAdapterGlobal = { __loginoteHostAdapter?: { userState?: WebHostUserStateBridge } };
+const webHostAdapter = (): { userState?: WebHostUserStateBridge } | undefined =>
+  (globalThis as WebHostAdapterGlobal).__loginoteHostAdapter;
+/** Last server version observed for `settings` on the Web host (null → create on first save). */
+let hostSettingsVersion: number | null = null;
+
+/** Web vault bridge (notes delta/import/personal-state over HTTP); undefined on desktop/browser fallback. */
+interface WebVaultBridge {
+  load(): Promise<{ notes: Array<Record<string, unknown>>; knowledgeLifecycle: unknown }>;
+  saveDelta(delta: Record<string, unknown>, options?: { idempotencyKey?: string }): Promise<{ applied: { upserts: Array<{ id: string; version: number }>; removed: Array<{ id: string; version: number }>; derivedLinks: Array<{ id: string; version: number }> } }>;
+  savePersonalState(patches: unknown[]): Promise<{ versions: Array<{ noteId: string; version: number }> }>;
+  saveReadingPositions(updates: unknown[]): Promise<{ versions: Array<{ noteId: string; version: number }> }>;
+  importPreview(notes: unknown[]): Promise<{ total: number; added: number; existing: number }>;
+  importRestore(request: { notes: unknown[]; mode: 'missing' | 'replace'; expected?: unknown[] }, options?: { idempotencyKey?: string }): Promise<{ added: number; replaced: number; skipped: number }>;
+  versions(): Record<string, number>;
+  setVersions(versions: Record<string, number>): void;
+}
+const webVault = (): WebVaultBridge | undefined =>
+  (globalThis as { __loginoteHostAdapter?: { vault?: WebVaultBridge } }).__loginoteHostAdapter?.vault;
+/** Server note versions for the Web host (baseVersions source; missing/0 id → null create). */
+let webNoteVersions: Record<string, number> = {};
+/** Idempotency key reused for retries of the identical pending delta (per serialized queue slot). */
+let pendingWebDelta: { key: string; body: string } | null = null;
+function webIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 /** Authoritative startup read; never write defaults over a delayed/failed file read. */
 export async function loadAppSettingsFromStorage(): Promise<VaultSettings> {
   const api = (window as any).electronAPI?.userState;
@@ -565,11 +698,26 @@ export async function loadAppSettingsFromStorage(): Promise<VaultSettings> {
       return settings;
     }
   }
+  // Web host: server user-state is authoritative; localStorage is never a data fallback.
+  // `typeof` guard keeps this safe when desktop check scripts execute the function in isolation.
+  const host = typeof webHostAdapter === 'function' ? webHostAdapter() : undefined;
+  if (host?.userState) {
+    const record = await host.userState.load('settings');
+    hostSettingsVersion = record.version === 0 ? null : record.version;
+    return normalizeAppSettings(record.value);
+  }
   const cached = localStorage.getItem(SETTINGS_KEY);
   return cached === null ? DEFAULT_SETTINGS : normalizeAppSettings(JSON.parse(cached));
 }
 
+/** Versioned write through the Web host adapter (create when absent; 409 surfaces as a save error). */
 export async function saveSettingsToStorage(settings: VaultSettings): Promise<void> {
+  const host = typeof webHostAdapter === 'function' ? webHostAdapter() : undefined;
+  if (host?.userState) {
+    const result = await host.userState.save('settings', settings as unknown as Record<string, unknown>, hostSettingsVersion);
+    hostSettingsVersion = result.version;
+    return;
+  }
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   await saveSettingsState(settings);
 }

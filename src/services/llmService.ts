@@ -223,6 +223,56 @@ function parseResponse(data: any, apiType: LlmProvider['apiType']): { content: s
  * Universal LLM call — routes to the correct API based on provider config.
  * Tries direct browser → API first; falls back to /api/ai/proxy for CORS bypass.
  */
+export const WEB_MIGRATED_WORKFLOWS: readonly string[] = ['plan-generation', 'study-task-generation'];
+
+/** Typed domain input for the server-side workflow gateway (never provider/model/key/prompt). */
+export function buildWebWorkflowInput(request: LlmCallRequest): Record<string, unknown> {
+  if (request.workflow === 'plan-generation') {
+    const context = request.context || {};
+    const activeWeekdays = (context.activeWeekdays || '').match(/周[一二三四五六日]/g)?.map(day => ({ 日: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 } as Record<string, number>)[day.slice(1)]) ?? undefined;
+    const startMatch = request.userInput.match(/开始日期：(\d{4}-\d{2}-\d{2})/);
+    const targetMatch = request.userInput.match(/目标日期：([^（\n]+)/);
+    const levelMatch = request.userInput.match(/当前基础：([^\n]+)/);
+    const levelMap: Record<string, 'new' | 'basic' | 'intermediate' | 'advanced'> = { 零基础或刚开始: 'new', 有基础了解: 'basic', 中级水平: 'intermediate', 高级水平: 'advanced' };
+    const startDate = startMatch?.[1] || context.startDate;
+    return {
+      ...(context.planGoal || request.userInput.slice(0, 2000) ? { subject: (context.planGoal || request.userInput.slice(0, 2000)).slice(0, 2000) } : {}),
+      ...(context.expectedOutcome ? { expectation: String(context.expectedOutcome).slice(0, 4000) } : {}),
+      ...(startDate ? { startDate } : {}),
+      ...(targetMatch?.[1] && targetMatch[1].trim() && targetMatch[1].trim() !== '可弹性建议' ? { targetDate: targetMatch[1].trim().slice(0, 32) } : {}),
+      ...(levelMatch?.[1] && levelMap[levelMatch[1].trim()] ? { startingLevel: levelMap[levelMatch[1].trim()] } : {}),
+      ...(context.pace && ['relaxed', 'balanced', 'intensive'].includes(context.pace) ? { pace: context.pace } : {}),
+      ...(context.dailyStudyMinutes && Number.isInteger(Number(context.dailyStudyMinutes)) ? { dailyStudyMinutes: Number(context.dailyStudyMinutes) } : {}),
+      ...(context.weeklyBudgetMinutes && Number.isInteger(Number(context.weeklyBudgetMinutes)) ? { weeklyBudgetMinutes: Number(context.weeklyBudgetMinutes) } : {}),
+      ...(context.preferredSessionMinutes && Number.isInteger(Number(context.preferredSessionMinutes)) ? { preferredSessionMinutes: Number(context.preferredSessionMinutes) } : {}),
+      ...(context.deadlineMode === 'hard' || context.deadlineMode === 'flexible' ? { deadlineMode: context.deadlineMode } : {}),
+      ...(context.preferredTimeOfDay ? { preferredTimeOfDay: String(context.preferredTimeOfDay).slice(0, 32) } : {}),
+      ...(context.reviewCadence ? { reviewCadence: String(context.reviewCadence).slice(0, 32) } : {}),
+      ...(context.autoAdjustPolicy ? { autoAdjustPolicy: String(context.autoAdjustPolicy).slice(0, 32) } : {}),
+      ...(context.constraintNotes ? { constraintNotes: String(context.constraintNotes).slice(0, 4000) } : {}),
+      ...(context.existingDraft ? { existingDraft: String(context.existingDraft).slice(0, 60000) } : {}),
+      ...(context.personalCapacity ? { personalCapacity: String(context.personalCapacity).slice(0, 20000) } : {}),
+      ...(activeWeekdays?.length ? { activeWeekdays } : {}),
+      ...(request.messages?.length ? { messages: request.messages.slice(0, 40).map(message => ({ role: message.role === 'assistant' ? 'assistant' as const : 'user' as const, content: String(message.content).slice(0, 8000) })) } : {}),
+    };
+  }
+  if (request.workflow === 'study-task-generation') {
+    const context = request.context || {};
+    const titleMatch = request.userInput.match(/笔记标题：([^\n]+)/);
+    const noteId = context.noteId || request.userInput.match(/笔记编号：([^\n]+)/)?.[1]?.trim();
+    if (!noteId) throw new Error('学习任务生成需要已保存的笔记编号。');
+    return { noteId, ...(titleMatch?.[1] ? { title: titleMatch[1].trim().slice(0, 500) } : {}) };
+  }
+  throw new Error('该 AI 功能尚未在 Web 端开放。');
+}
+
+type WebWorkflowRunner = (workflowId: string, input: Record<string, unknown>, options?: unknown) => Promise<{ content: string; result?: unknown; usage?: unknown }>;
+
+/** Web host LLM adapter (present only in the Web shell build; desktop keeps its IPC path). */
+function webLlmAdapter(): { runWorkflow?: WebWorkflowRunner } | undefined {
+  return (globalThis as { __loginoteHostAdapter?: { llm?: { runWorkflow?: WebWorkflowRunner } } }).__loginoteHostAdapter?.llm;
+}
+
 export async function callLLM(
   request: LlmCallRequest,
   options?: {
@@ -234,6 +284,21 @@ export async function callLLM(
   },
 ): Promise<LlmCallResponse> {
   if (options?.signal?.aborted) throw new DOMException('请求已停止', 'AbortError');
+  // Web host: only migrated workflows, typed domain input only; provider/model/keys stay server-side.
+  // `typeof` guard keeps this branch safe when desktop check scripts execute callLLM in isolation.
+  const webLlm = typeof webLlmAdapter === 'function' ? webLlmAdapter() : undefined;
+  if (webLlm?.runWorkflow) {
+    if (!WEB_MIGRATED_WORKFLOWS.includes(request.workflow)) throw new Error('该 AI 功能尚未在 Web 端开放。');
+    const input = buildWebWorkflowInput(request);
+    const result = await webLlm.runWorkflow(request.workflow, input, { signal: options?.signal });
+    const parsedJson = result.result ?? (() => { try { return JSON.parse(result.content); } catch { return undefined; } })();
+    const usage = result.usage as { inputTokens?: number; outputTokens?: number } | undefined;
+    return {
+      content: result.content,
+      ...(parsedJson !== undefined ? { parsedJson } : {}),
+      ...(usage ? { usage: { promptTokens: usage.inputTokens ?? 0, completionTokens: usage.outputTokens ?? 0 } } : {}),
+    };
+  }
   await ensureLlmSettingsLoaded();
   if (options?.signal?.aborted) throw new DOMException('请求已停止', 'AbortError');
   const workflow: LlmWorkflowTemplate | undefined = getWorkflowById(request.workflow);

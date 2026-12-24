@@ -1,0 +1,53 @@
+{
+  "name": "@loginote/web-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LogiNote Web API / worker / migrate / backup entrypoints (Fastify + Zod + pg).",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx src/main.ts",
+    "start": "node dist/src/main.js",
+    "check": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs",
+    "migrate": "node --env-file-if-exists=.env --import tsx src/migrate.ts",
+    "worker": "node --env-file-if-exists=.env --import tsx src/worker.ts",
+    "backup": "node --env-file-if-exists=.env --import tsx src/backup.ts backup",
+    "restore": "node --env-file-if-exists=.env --import tsx src/backup.ts restore",
+    "import": "node --env-file-if-exists=.env --import tsx src/cli/import.ts",
+    "import:dry-run": "node --env-file-if-exists=.env --import tsx src/cli/import.ts --dry-run",
+    "verify-cli": "node --env-file-if-exists=.env --import tsx src/cli/verify.ts",
+    "export": "node --env-file-if-exists=.env --import tsx src/cli/workspaceArchive.ts export",
+    "restore-workspace": "node --env-file-if-exists=.env --import tsx src/cli/workspaceArchive.ts restore",
+    "restore-archive": "node --env-file-if-exists=.env --import tsx src/cli/workspaceArchive.ts restore",
+    "gc": "node --env-file-if-exists=.env --import tsx src/cli/gc.ts",
+    "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:pg": "bash scripts/test-with-pg.sh",
+    "doctor": "node --env-file-if-exists=.env --import tsx src/cli/doctor.ts",
+    "drill": "node --env-file-if-exists=.env --import tsx src/cli/drill.ts",
+    "upgrade-check": "node ../../scripts/check-upgrade-safety.mjs"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@fastify/multipart": "^9.4.0",
+    "fastify": "5.12.10",
+    "fflate": "^0.8.2",
+    "pg": "8.23.1",
+    "pg-boss": "12.42.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "8.23.1",
+    "tsx": "^4.21.0",
+    "typescript": "~5.8.2"
+  },
+  "optionalDependencies": {
+    "@xenova/transformers": "^2.17.2",
+    "onnxruntime-node": "^1.14.0"
+  },
+  "overrides": {
+    "sharp": "0.33.5"
+  }
+}

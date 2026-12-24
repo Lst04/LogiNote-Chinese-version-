@@ -49,6 +49,28 @@ export async function callLLMStream(
   },
 ): Promise<ReadableStream<StreamChunk>> {
   if (options?.signal?.aborted) throw new DOMException('请求已停止', 'AbortError');
+  // Web host: migrated workflows stream through the server-side SSE gateway (typed input only).
+  const webLlm = typeof globalThis !== 'undefined'
+    ? (globalThis as { __loginoteHostAdapter?: { llm?: { runWorkflow?: (workflowId: string, input: Record<string, unknown>, options?: unknown) => Promise<{ content: string; result?: unknown }> } } }).__loginoteHostAdapter?.llm
+    : undefined;
+  if (webLlm?.runWorkflow) {
+    const { buildWebWorkflowInput, WEB_MIGRATED_WORKFLOWS } = await import('./llmService');
+    if (!WEB_MIGRATED_WORKFLOWS.includes(request.workflow)) throw new Error('该 AI 功能尚未在 Web 端开放。');
+    const input = buildWebWorkflowInput(request);
+    const chunks: StreamChunk[] = [];
+    const result = await webLlm.runWorkflow(request.workflow, input, {
+      signal: options?.signal,
+      onChunk(chunk: StreamChunk) { if (chunk.type === 'activity' && !options?.includeActivity) return; chunks.push(chunk); },
+    });
+    const stream = new ReadableStream<StreamChunk>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        if (result?.result !== undefined) controller.enqueue({ type: 'response', text: JSON.stringify(result.result), diagnostics: undefined } as StreamChunk);
+        controller.close();
+      },
+    });
+    return stream;
+  }
   await ensureLlmSettingsLoaded();
   if (options?.signal?.aborted) throw new DOMException('请求已停止', 'AbortError');
   const workflow: LlmWorkflowTemplate | undefined = getWorkflowById(request.workflow);

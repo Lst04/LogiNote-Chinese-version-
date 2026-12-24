@@ -1,0 +1,48 @@
+# Optional HTTPS variant (domain + automatic ACME certificates).
+# Copy to deploy/caddy/Caddyfile and publish 80/443 on the gateway service.
+# Replace notes.example.com with your domain and set LOGINOTE_PUBLIC_URL=https://notes.example.com in deploy/.env.
+{
+	email ops@example.com
+	admin off
+	persist_config off
+}
+
+notes.example.com {
+	root * /srv/web
+	encode zstd gzip
+
+	request_body {
+		max_size {$LOGINOTE_MAX_UPLOAD_BYTES:209715200}
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000}
+	}
+
+	# Exact /api and all /api/* go to the API; anything else falls back to the SPA index.
+	@api path /api /api/*
+	handle @api {
+		@sse path /api/v1/ai/* /api/v1/jobs/*/events
+		handle @sse {
+			reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000} {
+				flush_interval -1
+			}
+		}
+		handle {
+			reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000}
+		}
+	}
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}

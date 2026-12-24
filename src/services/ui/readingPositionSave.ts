@@ -13,17 +13,26 @@ export function trackReadingOnlySave(previous: NoteItem[], next: NoteItem[], pen
 
 export async function saveReadingPositionOnly(notes: NoteItem[], tracked: ReadingOnlySave | null): Promise<boolean> {
   if (!tracked || tracked.latest !== notes) return false;
-  const api = (window as unknown as { electronAPI?: { vault?: {
-    saveReadingPositions?: (updates: TextbookReadingUpdate[]) => Promise<void>;
-  } } }).electronAPI?.vault;
-  // Browser/older preload retains the authoritative full-snapshot save path.
-  if (!api?.saveReadingPositions) return false;
   const baseline = new Map(tracked.baseline.map(note => [note.id, note]));
   const updates: TextbookReadingUpdate[] = [];
   for (const note of notes) {
     if (note.textbookReadingState && note.textbookReadingState !== baseline.get(note.id)?.textbookReadingState)
       updates.push({ noteId: note.id, state: note.textbookReadingState });
   }
+  if (updates.length === 0) return false;
+  // Web host: dedicated reading-positions endpoint.
+  const webVault = (globalThis as { __loginoteHostAdapter?: { vault?: { saveReadingPositions?: (u: unknown[]) => Promise<unknown> } } }).__loginoteHostAdapter?.vault;
+  if (webVault?.saveReadingPositions) {
+    await webVault.saveReadingPositions(updates);
+    persistedNoteSaveBaseline.acknowledgeFields(notes, ['textbookReadingState']);
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const api = (window as unknown as { electronAPI?: { vault?: {
+    saveReadingPositions?: (updates: TextbookReadingUpdate[]) => Promise<void>;
+  } } }).electronAPI?.vault;
+  // Browser/older preload retains the authoritative full-snapshot save path.
+  if (!api?.saveReadingPositions) return false;
   await api.saveReadingPositions(updates);
   persistedNoteSaveBaseline.acknowledgeFields(notes, ['textbookReadingState']);
   return true;

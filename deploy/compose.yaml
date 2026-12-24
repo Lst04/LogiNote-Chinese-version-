@@ -1,0 +1,178 @@
+# LogiNote Web 自托管部署（Phase 1–5）
+# 用法：
+#   cp deploy/.env.example deploy/.env  # 修改 POSTGRES_PASSWORD 与 LOGINOTE_SESSION_SECRET
+#   docker compose -f deploy/compose.yaml up -d --build
+# 说明：
+# - 仅 gateway 映射宿主端口（默认 8080:80）；db/api/worker 仅在内部网络。
+# - 秘密只通过 env_file 注入 api/worker/migrate；db 只拿 POSTGRES_* 与初始化角色变量；
+#   gateway 只拿非敏感的请求体上限与内部上游地址。
+# - DATABASE_URL 由 Compose 在内部组装，不出现在 .env 中。
+# - 不 bind mount 仓库或 .env。
+
+name: loginote-web
+
+x-api-build: &api-build
+  context: ..
+  dockerfile: apps/web-api/Dockerfile
+
+x-api-env: &api-env
+  LOGINOTE_PUBLIC_URL: ${LOGINOTE_PUBLIC_URL:-http://localhost:8080}
+  LOGINOTE_SESSION_SECRET: ${LOGINOTE_SESSION_SECRET:?请在 deploy/.env 设置 LOGINOTE_SESSION_SECRET}
+  LOGINOTE_MAX_UPLOAD_BYTES: ${LOGINOTE_MAX_UPLOAD_BYTES:-209715200}
+  LOGINOTE_WORKSPACE_QUOTA_BYTES: ${LOGINOTE_WORKSPACE_QUOTA_BYTES:-5368709120}
+  LOGINOTE_SESSION_TTL_DAYS: ${LOGINOTE_SESSION_TTL_DAYS:-30}
+  LOGINOTE_ACTIVATION_TTL_HOURS: ${LOGINOTE_ACTIVATION_TTL_HOURS:-168}
+  LOGINOTE_API_HOST: 0.0.0.0
+  LOGINOTE_API_PORT: "3000"
+  LOGINOTE_FILES_DIR: /data/files
+  LOGINOTE_BACKUP_DIR: /backups
+  LOGINOTE_PG_BIN: /usr/lib/postgresql/18/bin
+
+services:
+  db:
+    build:
+      context: ./db
+      dockerfile: Dockerfile
+    image: loginote-web-db:p1
+    restart: unless-stopped
+    user: "postgres"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-loginote}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env 设置 POSTGRES_PASSWORD}
+      POSTGRES_APP_USER: ${POSTGRES_USER:-loginote}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env 设置 POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    build: *api-build
+    image: loginote-web-api:p1
+    restart: "no"
+    command: ["node", "dist/src/migrate.js"]
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgres://${POSTGRES_USER:-loginote}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-loginote}
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+    # 允许备份/恢复命令在 Linux 上通过 host.docker.internal 访问宿主上隔离的恢复实例。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - files:/data/files
+
+  api:
+    build: *api-build
+    image: loginote-web-api:p1
+    restart: unless-stopped
+    command: ["node", "dist/src/main.js"]
+    # 允许运维把 LLM_<ID>_BASE_URL 指向宿主上的模型服务（如本机 Ollama 或运维自建网关）。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgres://${POSTGRES_USER:-loginote}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-loginote}
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    expose:
+      - "3000"
+    volumes:
+      - files:/data/files
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: apps/web-api/Dockerfile.worker
+    image: loginote-web-worker:p1
+    restart: unless-stopped
+    command: ["node", "dist/src/worker.js"]
+    # 允许运维把 LLM_<ID>_BASE_URL 指向宿主上的模型服务（如本机 Ollama 或本地假模型）。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgres://${POSTGRES_USER:-loginote}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-loginote}
+      LOGINOTE_MODELS_DIR: /data/models
+      # Test/CI stacks may set LOGINOTE_EMBEDDER=fake (deterministic embedder, no model files).
+      # Production default: worker loads ONNX; the API delegates query embedding to the worker
+      # via the internal embed.query queue (api image has no ONNX deps / models volume).
+      LOGINOTE_EMBEDDER: ${LOGINOTE_EMBEDDER:-onnx}
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    volumes:
+      - files:/data/files
+      - models:/data/models
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/gateway.Dockerfile
+    image: loginote-web-gateway:p1
+    restart: unless-stopped
+    environment:
+      # Non-secret values only: reference variables are resolved by Compose from deploy/.env.
+      LOGINOTE_MAX_UPLOAD_BYTES: ${LOGINOTE_MAX_UPLOAD_BYTES:-209715200}
+      # Gateway body limit = upload limit + 1 MiB multipart overhead; raise together with LOGINOTE_MAX_UPLOAD_BYTES.
+      LOGINOTE_GATEWAY_MAX_BODY_BYTES: ${LOGINOTE_GATEWAY_MAX_BODY_BYTES:-210763776}
+      LOGINOTE_API_UPSTREAM: api:3000
+    ports:
+      - "${LOGINOTE_HTTP_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - internal
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+  files:
+  models:
+  caddy_data:
+  caddy_config:

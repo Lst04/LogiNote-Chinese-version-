@@ -1,0 +1,44 @@
+# Build context is the repository root. Never send local secrets, dependencies,
+# build output or private data to the Docker daemon.
+.git
+.gitignore
+# Exclude .env files at any depth (deploy/.env, apps/web-api/.env, ...), but keep
+# every tracked .env.example template available.
+**/.env
+**/.env.*
+!**/.env.example
+node_modules
+**/node_modules
+dist
+dist-release
+dist-electron
+dist-web
+build
+release
+output
+.ui-preview
+.local
+coverage
+models
+vault
+user-state
+documents
+rag-index
+data
+backups
+*.log
+*.tsbuildinfo
+*.pem
+*.key
+*.pfx
+*.p12
+docs
+requirements
+examples
+backgroundnoise
+design
+src/previews
+tmp
+.agents
+.cursor
+.codex

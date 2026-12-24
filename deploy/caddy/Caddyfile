@@ -1,0 +1,53 @@
+# LogiNote Web gateway (Phase 1–4)
+# - Serves the static Web host bundle from /srv/web
+# - Proxies /api, /healthz and /readyz to the internal API service
+# - Disables response buffering on SSE paths (verified in stage 0 spike)
+# - Gateway request body limit = upload limit + ~1 MiB multipart overhead (LOGINOTE_GATEWAY_MAX_BODY_BYTES)
+# No application secrets are passed to this container.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:80 {
+	root * /srv/web
+	encode zstd gzip
+
+	# Request body limit for multipart uploads: LOGINOTE_MAX_UPLOAD_BYTES + 1 MiB form overhead
+	# (default 210763776 = 200 MiB + 1 MiB). Keep >= LOGINOTE_MAX_UPLOAD_BYTES + 1048576.
+	request_body {
+		max_size {$LOGINOTE_GATEWAY_MAX_BODY_BYTES:210763776}
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000}
+	}
+
+	# Exact /api and all /api/* go to the API; anything else falls back to the SPA index.
+	@api path /api /api/*
+	handle @api {
+		# SSE endpoints: model streams and job event streams must not be buffered.
+		@sse path /api/v1/ai/* /api/v1/jobs/*/events
+		handle @sse {
+			reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000} {
+				flush_interval -1
+			}
+		}
+		handle {
+			reverse_proxy {$LOGINOTE_API_UPSTREAM:api:3000}
+		}
+	}
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}

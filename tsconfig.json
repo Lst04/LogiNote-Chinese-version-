@@ -26,6 +26,10 @@
   "exclude": [
     "**/node_modules/**",
     "**/dist/**",
+    "packages/core/**",
+    "apps/web-api/**",
+    "apps/web-e2e/**",
+    "deploy/**",
     "dist-release",
     "dist-electron",
     "release",

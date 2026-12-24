@@ -135,8 +135,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState('');
   const installOperation = useRef(false);
-  const desktopStorage = Boolean(getSettingsApi()?.storage);
-  const desktopUpdater = Boolean(getSettingsApi()?.updater);
+  // Host gating: the Web build hides local-only desktop sections (data dir, encryption/cloud sync,
+  // resource-browser login containers, auto-update, model provider editing). Desktop DOM is unchanged.
+  // Web host flag comes from the Web shell (window.__loginoteWebHost = true) — desktop never sets it.
+  // This avoids importing the host build-target module, keeping isolated desktop settings checks unchanged.
+  const webHost = typeof window !== 'undefined' && Boolean((window as unknown as { __loginoteWebHost?: boolean }).__loginoteWebHost);
+  const desktopStorage = !webHost && Boolean(getSettingsApi()?.storage);
+  const desktopUpdater = !webHost && Boolean(getSettingsApi()?.updater);
   const preferenceSaving = appSettingsState?.saveState === 'saving';
 
   useEffect(() => {
@@ -437,7 +442,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         <header className={onBack ? 'sticky -top-4 sm:-top-6 z-10 bg-[var(--ln-bg-app)] py-3 flex flex-wrap items-center justify-between gap-3' : undefined}>
           <div>
           <h1 className="text-xl font-bold text-[var(--ln-text-primary)] flex items-center gap-2"><Settings className="w-5 h-5 text-[var(--ln-accent)]" />外观与数据设置</h1>
-          <p className="text-xs mt-1">调整编辑器、模型配置与本地数据管理。</p>
+          <p className="text-xs mt-1">{webHost ? '调整编辑器与学习偏好；数据保存在自托管服务端（知识库）。' : '调整编辑器、模型配置与本地数据管理。'}</p>
           </div>
           {onBack && <button type="button" className={secondaryClass} onClick={onBack}><ArrowLeft className="w-4 h-4" aria-hidden="true" />{backLabel}</button>}
         </header>
@@ -520,6 +525,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         </fieldset>
 
+        {webHost && (
+          <section className={cardClass} aria-labelledby="settings-web-storage-title">
+            <h2 id="settings-web-storage-title" className={headingClass}><Database className="w-4 h-4 text-[var(--ln-accent)]" />自托管服务端存储</h2>
+            <p className="text-xs leading-relaxed">笔记、个人状态与设置保存在自托管服务器的私有工作区中，不在本机保存数据目录。请由运维通过服务器备份命令保护数据；调用云端模型时，仅该工作流所需的片段会发送给服务端配置的模型供应商。</p>
+          </section>
+        )}
+        {!webHost && (<>
         <section className={cardClass} aria-labelledby="settings-backup-directory-title">
           <h2 id="settings-backup-directory-title" className={headingClass}><Database className="w-4 h-4 text-[var(--ln-accent)]" />本地数据与备份</h2>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[var(--ln-bg-subtle)]">
@@ -577,6 +589,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             </div>
           ))}</div>}
         </section>
+        </>)}
 
         <fieldset disabled={appSettingsState && appSettingsState.loadState !== 'ready'} className="min-w-0 disabled:opacity-60">
           <legend className="sr-only">{'Agent \u6267\u884c\u7b56\u7565'}</legend>
@@ -587,6 +600,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </section>
         </fieldset>
 
+        {webHost && (
+          <section className={cardClass} aria-label="AI 模型配置">
+            <h2 className={headingClass}><Bot className="w-4 h-4 text-[var(--ln-accent)]" />AI 模型配置</h2>
+            <p className="text-xs leading-relaxed">模型供应商、Base URL 与 API Key 仅由服务端运维通过 .env 配置，浏览器不提供编辑或查看 Key 的入口。</p>
+          </section>
+        )}
+        {!webHost && (<>
         <section className={cardClass} aria-label="AI 模型配置" aria-busy={llmSaving || llmLoadState.status === 'loading'}>
           {llmLoadState.status === 'error' ? <div role="alert" className="space-y-2 text-xs leading-relaxed">
             <p className="text-[var(--ln-danger)]">{llmLoadState.error} 读取成功前不能修改或调用该配置。</p>
@@ -616,6 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             {updaterStatus.state === 'downloaded' && <button type="button" onClick={handleQuitAndInstall} disabled={updatePending} className={primaryClass}>{installing ? '正在重启…' : '重启安装'}</button>}
           </div>
         </section>
+        </>)}
       </div>
 
       {confirmation && <div className="settings-confirmation-backdrop fixed inset-0 z-[80] bg-black/50 flex items-center justify-center p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmation(); }}>

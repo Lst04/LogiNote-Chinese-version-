@@ -1,0 +1,22 @@
+{
+  "name": "@loginote/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DOM-free, Electron-free shared pure domain code and contracts for desktop, Web API and Web client.",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "~5.8.2"
+  }
+}

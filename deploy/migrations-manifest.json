@@ -1,0 +1,145 @@
+{
+  "note": "Phase 10 upgrade-safety manifest: one entry per maintained release. `added` lists migrations introduced by that release and `checksums` pins the checksum of every migration file that existed at that release. Expansion-only rule: a release may ONLY append new migrations; it must never modify or remove a historical checksum. Append a release (with its new migrations + full checksum list) whenever a migration is added. Verified by scripts/check-upgrade-safety.mjs (CI + local) and apps/web-api tests.",
+  "releases": [
+    {
+      "tag": "p1",
+      "added": [
+        "001_baseline.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489"
+      }
+    },
+    {
+      "tag": "p2",
+      "added": [
+        "002_accounts.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159"
+      }
+    },
+    {
+      "tag": "p3",
+      "added": [
+        "003_notes.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef"
+      }
+    },
+    {
+      "tag": "p4",
+      "added": [
+        "004_ai_usage.sql",
+        "005_ai_idempotency.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573"
+      }
+    },
+    {
+      "tag": "p5",
+      "added": [
+        "006_documents.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0"
+      }
+    },
+    {
+      "tag": "p6",
+      "added": [
+        "007_retrieval.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0",
+        "007_retrieval.sql": "117a5cafd8fa009d430b675c2a02cbb7f291d99fcdbfca5293df0fb024422cdd"
+      }
+    },
+    {
+      "tag": "p7",
+      "added": [
+        "008_textbook.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0",
+        "007_retrieval.sql": "117a5cafd8fa009d430b675c2a02cbb7f291d99fcdbfca5293df0fb024422cdd",
+        "008_textbook.sql": "62a6e4aeac3723cc90ef07f41280874e5370268b0c42490c9ba92650dc1b6486"
+      }
+    },
+    {
+      "tag": "p8",
+      "added": [
+        "009_learning.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0",
+        "007_retrieval.sql": "117a5cafd8fa009d430b675c2a02cbb7f291d99fcdbfca5293df0fb024422cdd",
+        "008_textbook.sql": "62a6e4aeac3723cc90ef07f41280874e5370268b0c42490c9ba92650dc1b6486",
+        "009_learning.sql": "0fb03d70f2a9b859e51afc0494c710bab0f5c3b6ca45e325a824fe3b702a13d0"
+      }
+    },
+    {
+      "tag": "p9",
+      "added": [
+        "010_import.sql"
+      ],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0",
+        "007_retrieval.sql": "117a5cafd8fa009d430b675c2a02cbb7f291d99fcdbfca5293df0fb024422cdd",
+        "008_textbook.sql": "62a6e4aeac3723cc90ef07f41280874e5370268b0c42490c9ba92650dc1b6486",
+        "009_learning.sql": "0fb03d70f2a9b859e51afc0494c710bab0f5c3b6ca45e325a824fe3b702a13d0",
+        "010_import.sql": "515ea997ea0637897a488628ac9e0fb3a48df98db9f7e9298fe88601d3266ffb"
+      }
+    },
+    {
+      "tag": "p10",
+      "added": [],
+      "checksums": {
+        "001_baseline.sql": "077bce6214a322c4f7162f0814520df0e93bf6ad6e8b873fcc392a487d74d489",
+        "002_accounts.sql": "fc3f608462b9355da14ce55c8b897aaba97690bac67e6d72c56994d9cf73d159",
+        "003_notes.sql": "17c4958a4d84cf8ec11eb32570c9d88fc1aa1f5be78ff930350ffea531ac50ef",
+        "004_ai_usage.sql": "597a1bde90943c281c0c40c5a8fd93b9962a22ea59354d1effee99ef8aedc734",
+        "005_ai_idempotency.sql": "a73fe25c8a8248fbc782c1b2c854832bdf022c467e25655a001641c9d28d5573",
+        "006_documents.sql": "e82742239a5101b08fca15865b3bff54a0bb73c43f8b67aeca137d783b4931b0",
+        "007_retrieval.sql": "117a5cafd8fa009d430b675c2a02cbb7f291d99fcdbfca5293df0fb024422cdd",
+        "008_textbook.sql": "62a6e4aeac3723cc90ef07f41280874e5370268b0c42490c9ba92650dc1b6486",
+        "009_learning.sql": "0fb03d70f2a9b859e51afc0494c710bab0f5c3b6ca45e325a824fe3b702a13d0",
+        "010_import.sql": "515ea997ea0637897a488628ac9e0fb3a48df98db9f7e9298fe88601d3266ffb"
+      }
+    }
+  ]
+}

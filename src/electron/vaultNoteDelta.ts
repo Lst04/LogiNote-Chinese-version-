@@ -18,50 +18,11 @@ const equal = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.
 const define = (object: object, id: string, value: unknown) => Object.defineProperty(object, id,
   { value, configurable: true, writable: true, enumerable: true });
 
-function validateNote(note: unknown): asserts note is NoteItem {
-  const value = note as NoteItem;
-  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string' || !value.id
-    || value.id.length > 300 || /[<>:"/\\|?*\u0000-\u001f]/u.test(value.id) || value.id === '.' || value.id === '..'
-    || typeof value.content !== 'string' || typeof value.title !== 'string'
-    || !['project', 'knowledge'].includes(value.noteType) || !Array.isArray(value.tags)
-    || !Array.isArray(value.links) || !Array.isArray(value.backlinks) || !Array.isArray(value.dueDates)
-    || typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') throw new Error('笔记增量字段无效，未覆盖本地文件');
-}
+import { validateVaultNotesDelta as coreValidateVaultNotesDelta } from '../../packages/core/src/vaultDelta';
 
-/** Freeze only the bounded changed-note payload, never an entire vault. */
+/** Freeze only the bounded changed-note payload, never an entire vault (shared validator lives in packages/core). */
 export function validateVaultNotesDelta(input: unknown): VaultNotesDelta {
-  const value = input as VaultNotesDelta;
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).some(name => !['upserts', 'removed', 'derivedLinks', 'knowledgeMerges'].includes(name))
-    || !Array.isArray(value.upserts) || !Array.isArray(value.removed)
-    || value.derivedLinks !== undefined && !Array.isArray(value.derivedLinks)
-    || value.upserts.length + value.removed.length + (value.derivedLinks?.length || 0) > 20000) throw new Error('笔记增量请求无效');
-  const names = new Set<string>();
-  const claim = (id: string) => { const name = key(markdownFileName(id)); if (names.has(name)) throw new Error('笔记增量ID重复'); names.add(name); };
-  for (const entry of value.upserts) {
-    if (!entry || typeof entry !== 'object' || Object.keys(entry).some(name => name !== 'note' && name !== 'before')) throw new Error('笔记增量项目无效');
-    validateNote(entry.note); claim(entry.note.id);
-    if (entry.before !== null) { validateNote(entry.before); if (entry.before.id !== entry.note.id) throw new Error('笔记基线ID不匹配'); }
-  }
-  for (const entry of value.removed) {
-    if (!entry || typeof entry !== 'object' || Object.keys(entry).some(name => name !== 'id' && name !== 'before')) throw new Error('笔记移除项目无效');
-    validateNote(entry.before); if (entry.id !== entry.before.id) throw new Error('笔记移除ID不匹配'); claim(entry.id);
-  }
-  for (const entry of value.derivedLinks || []) {
-    if (!entry || typeof entry !== 'object' || Object.keys(entry).some(name => !['id', 'links', 'expectedUpdatedAt', 'expectedTitle'].includes(name))
-      || typeof entry.id !== 'string' || !entry.id || entry.id.length > 300 || /[<>:"/\\|?*\u0000-\u001f]/u.test(entry.id)
-      || !Array.isArray(entry.links) || entry.links.length > 100000 || entry.links.some(link => typeof link !== 'string' || link.length > 50000)
-      || typeof entry.expectedUpdatedAt !== 'string' || typeof entry.expectedTitle !== 'string') throw new Error('派生链接变更无效');
-    claim(entry.id);
-  }
-  if (value.knowledgeMerges !== undefined && (!Array.isArray(value.knowledgeMerges) || value.knowledgeMerges.length > 30
-    || new Set(value.knowledgeMerges.map(row => row?.sourceId)).size !== value.knowledgeMerges.length)) throw Error('知识点迁移范围无效');
-  for (const row of value.knowledgeMerges || []) {
-    if (!row || Object.keys(row).some(name => !['sourceId', 'targetId'].includes(name)) || typeof row.targetId !== 'string' || !row.targetId
-      || row.targetId === row.sourceId || !value.removed.some(entry => entry.id === row.sourceId && entry.before.noteType === 'knowledge')
-      || !value.upserts.some(entry => entry.note.id === row.targetId && entry.note.noteType === 'knowledge')) throw Error('知识点迁移必须属于本次明确删除和保存的对象');
-  }
-  return structuredClone(value);
+  return coreValidateVaultNotesDelta<NoteItem>(input) as VaultNotesDelta;
 }
 
 function mergeFields(current: Record<string, unknown>, before: Record<string, unknown>, after: Record<string, unknown>, id: string): Record<string, unknown> {
